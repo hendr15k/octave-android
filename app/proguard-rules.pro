@@ -1,0 +1,2 @@
+-keep class de.hendr15k.octave.MainActivity { *; }
+-keep class de.hendr15k.octave.engine.** { *; }

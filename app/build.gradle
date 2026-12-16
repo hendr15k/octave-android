@@ -1,0 +1,61 @@
+plugins { id 'com.android.application' }
+
+// Signatur kommt ausschliesslich aus der Umgebung (tools/gradle-signed.sh).
+def keys = ['KEYSTORE_PATH', 'KEYSTORE_PASSWORD', 'KEY_ALIAS', 'KEY_PASSWORD']
+def missingKeys = keys.findAll { !System.getenv(it) }
+
+android {
+    namespace 'de.hendr15k.octave'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'de.hendr15k.octave'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+        resourceConfigurations += ['de']
+    }
+
+    signingConfigs {
+        appKey {
+            if (missingKeys.isEmpty()) {
+                storeFile file(System.getenv('KEYSTORE_PATH'))
+                storePassword System.getenv('KEYSTORE_PASSWORD')
+                keyAlias System.getenv('KEY_ALIAS')
+                keyPassword System.getenv('KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        debug { signingConfig signingConfigs.appKey }
+        release {
+            signingConfig signingConfigs.appKey
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    testOptions { unitTests.returnDefaultValues = true }
+}
+
+// Fail closed: kein installierbares Paket ohne echten Schluessel.
+gradle.taskGraph.whenReady { graph ->
+    def packagingTasks = ['packageDebug', 'packageRelease',
+                          'packageDebugBundle', 'packageReleaseBundle',
+                          'packageDebugUniversalApk', 'packageReleaseUniversalApk']
+    if (!missingKeys.isEmpty() && graph.allTasks.any { packagingTasks.contains(it.name) }) {
+        throw new GradleException('Signatur-Eingaben fehlen: ' + missingKeys.join(', ')
+                + ' (tools/gradle-signed.sh verwenden)')
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Octave</string>
+    <string name="run">▶ Ausführen</string>
+    <string name="stop">■</string>
+    <string name="more">⋮</string>
+    <string name="tab_editor">Editor</string>
+    <string name="tab_console">Konsole</string>
+    <string name="tab_plot">Plot</string>
+    <string name="clear_console">Konsole leeren</string>
+    <string name="ready">bereit</string>
+    <string name="running">läuft …</string>
+    <string name="plot_hint">Noch kein Plot. Führe ein Skript mit plot(x, y) aus.</string>
+    <string name="menu_open">Datei öffnen</string>
+    <string name="menu_save_as">Speichern unter …</string>
+    <string name="menu_new">Neues Skript</string>
+    <string name="menu_examples">Beispiele</string>
+    <string name="menu_about">Über Octave</string>
+    <string name="about_title">Über Octave</string>
+    <string name="about_text">Octave ist eine eigenständige, native Android-App mit einem in Java geschriebenen, Octave-kompatiblen Interpreter (Matrizen, komplexe Zahlen, Funktionen, Kontrollfluss, FFT, Plots). Sie enthält keinen Code des GNU-Octave-Projekts und ist nicht mit ihm verbunden.\n\nTastatur-Leiste unten fügt häufige Zeichen ein. Skripte werden im internen Ordner „scripts“ gespeichert und können über das Menü (⋮) geöffnet werden.</string>
+</resources>
