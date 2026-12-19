@@ -26,7 +26,7 @@ import java.util.zip.ZipInputStream;
  * entpackt im App-Datenverzeichnis.
  */
 final class NativeOctave {
-    static final String RUNTIME_STAMP = "octave-11.3.0-termux6";
+    static final String RUNTIME_STAMP = "octave-11.3.0-termux7";
 
     interface Listener {
         void onOutput(String text, boolean error);
