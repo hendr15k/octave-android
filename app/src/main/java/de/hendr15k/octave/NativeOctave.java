@@ -243,13 +243,18 @@ final class NativeOctave {
                 "  graphics_toolkit (\"gnuplot\");\n" +
                 "  set (0, \"defaultfigurevisible\", \"off\");\n" +
                 "  unwind_protect\n" +
-                "    source (script_file);\n" +
+                "    __app_run_script__ (script_file);\n" +
                 "  unwind_protect_cleanup\n" +
                 "    try\n" +
                 "      __app_save_figures__ (outdir);\n" +
-                "    catch\n" +
+                "    catch err\n" +
+                "      fprintf (stderr, \"warning: Plot konnte nicht gespeichert werden: %s\\n\", err.message);\n" +
                 "    end_try_catch\n" +
                 "  end_unwind_protect\n" +
+                "endfunction\n" +
+                "\n" +
+                "function __app_run_script__ (script_file)\n" +
+                "  source (script_file);\n" +
                 "endfunction\n");
         writeText(new File(supportDir, "__app_save_figures__.m"),
                 "function __app_save_figures__ (outdir)\n" +
