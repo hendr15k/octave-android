@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.text.Editable;
+import android.text.Layout;
 import android.text.TextWatcher;
 import android.util.AttributeSet;
 import android.widget.EditText;
@@ -51,12 +52,16 @@ public class CodeEditor extends EditText {
                 } finally {
                     highlighting = false;
                 }
-                updateGutterWidth(getLineCount());
+                // Logische Zeilenzahl aus dem Text, nicht getLineCount(): die
+                // Layout-Zeilen sind beim setText noch veraltet und zaehlen
+                // ausserdem umgebrochene Zeilen mit.
+                updateGutterWidth(LineNumbers.lineCount(s));
             }
         });
     }
 
     private void updateGutterWidth(int lineCount) {
+        lineCount = Math.max(1, lineCount);
         if (lineCount == lastLineCount) return;
         lastLineCount = lineCount;
         float density = getResources().getDisplayMetrics().density;
@@ -70,18 +75,28 @@ public class CodeEditor extends EditText {
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        int lineCount = getLineCount();
-        if (lineCount <= 0) return;
-        int baseline = getBaseline();
-        int lineHeight = getLineHeight();
+        Layout layout = getLayout();
+        CharSequence text = getText();
+        if (layout == null || text == null || layout.getLineCount() <= 0) return;
+        int[] starts = LineNumbers.lineStarts(text);
+        int textLen = text.length();
+        int firstBaseline = getBaseline();
+        int layoutFirstBaseline = layout.getLineBaseline(0);
         int scrollY = getScrollY();
-        float x = getPaddingLeft() - 8 * getResources().getDisplayMetrics().density;
-        for (int i = 0; i < lineCount; i++) {
-            String num = String.valueOf(i + 1);
+        float density = getResources().getDisplayMetrics().density;
+        float x = getPaddingLeft() - 8 * density;
+        // Jede logische Zeile bekommt genau eine Nummer an ihrer ersten
+        // Layout-Zeile; umgebrochene Fortsetzungszeilen bleiben frei.
+        for (int idx = 0; idx < starts.length; idx++) {
+            int offset = Math.min(starts[idx], textLen);
+            int line = layout.getLineForOffset(offset);
+            if (line >= layout.getLineCount()) line = layout.getLineCount() - 1;
+            int baseline = firstBaseline + (layout.getLineBaseline(line) - layoutFirstBaseline) - scrollY;
+            String num = String.valueOf(idx + 1);
             float w = gutterPaint.measureText(num);
-            canvas.drawText(num, x - w, baseline + i * lineHeight - scrollY, gutterPaint);
+            canvas.drawText(num, x - w, baseline, gutterPaint);
         }
-        float dividerX = getPaddingLeft() - 6 * getResources().getDisplayMetrics().density;
+        float dividerX = getPaddingLeft() - 6 * density;
         canvas.drawLine(dividerX, 0, dividerX, getHeight(), dividerPaint);
     }
 }
