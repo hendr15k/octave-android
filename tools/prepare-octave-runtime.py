@@ -11,6 +11,7 @@ they can live in the APK's nativeLibraryDir, and writes:
 Usage: python3 tools/prepare-octave-runtime.py [--cache DIR] [aarch64 x86_64]
 """
 import gzip
+import hashlib
 import os
 import re
 import shutil
@@ -20,7 +21,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_CACHE = '/root/.hermes/cache/octave-runtime-build'
+DEFAULT_CACHE = os.path.join(REPO, 'build', 'octave-runtime-cache')
 TERMUX = 'https://packages.termux.dev/apt/termux-main'
 PREFIX = 'data/data/com.termux/files/usr'
 SKIP_PKGS = {'clang', 'make', 'ghostscript', 'python', 'xorg-util-macros', 'xorgproto'}
@@ -40,9 +41,19 @@ def run(cmd, **kw):
 
 def parse_packages(cache, arch):
     path = f'{cache}/Packages-{arch}.gz'
-    if not os.path.exists(path):
-        run(['curl', '-sL', '-o', path,
-             f'{TERMUX}/dists/stable/main/binary-{arch}/Packages.gz'])
+    tmp = path + '.tmp'
+    url = f'{TERMUX}/dists/stable/main/binary-{arch}/Packages.gz'
+    try:
+        run(['curl', '-fsSL', '--retry', '3', '-o', tmp, url])
+        if os.path.exists(tmp) and os.path.getsize(tmp) > 0:
+            os.replace(tmp, path)
+    except SystemExit:
+        # Offline: vorhandenen Cache weiterverwenden
+        if not os.path.exists(path):
+            raise
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
     txt = gzip.open(path, 'rt', errors='replace').read()
     pkgs = {}
     for block in txt.split('\n\n'):
@@ -60,6 +71,14 @@ def parse_packages(cache, arch):
 
 
 def dep_closure(roots, pkgs):
+    provides = {}
+    for name, d in pkgs.items():
+        for prov in (d.get('Provides') or '').split(','):
+            prov = prov.strip()
+            if not prov:
+                continue
+            prov = prov.split(' ')[0].split('(')[0].split(':')[0]
+            provides.setdefault(prov, []).append(name)
     out, stack = set(), list(roots)
     while stack:
         n = stack.pop()
@@ -67,37 +86,78 @@ def dep_closure(roots, pkgs):
             continue
         d = pkgs.get(n)
         if not d:
+            # Virtuelles Paket: alle Anbieter in die Closure aufnehmen
+            for prov in provides.get(n, ()):
+                stack.append(prov)
             continue
         out.add(n)
-        for x in (d.get('Depends') or '').split(','):
-            x = x.strip()
-            if not x or '|' in x:
-                continue
-            stack.append(x.split(' ')[0].split('(')[0].split(':')[0])
+        deps = ((d.get('Depends') or '') + ',' + (d.get('Pre-Depends') or ''))
+        for x in deps.split(','):
+            alts = [a.strip() for a in x.split('|') if a.strip()]
+            chosen = None
+            for a in alts:
+                name = a.split(' ')[0].split('(')[0].split(':')[0]
+                if name in pkgs or name in provides:
+                    chosen = name
+                    break
+            if chosen:
+                stack.append(chosen)
     return out
+
+
+def valid_deb(path, meta):
+    if not os.path.isfile(path) or os.path.getsize(path) < 1000:
+        return False
+    with open(path, 'rb') as fh:
+        if fh.read(8) != b'!<arch>\n':
+            return False
+    expected = (meta.get('SHA256') or '').lower()
+    if expected:
+        h = hashlib.sha256()
+        with open(path, 'rb') as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b''):
+                h.update(chunk)
+        return h.hexdigest() == expected
+    return True
 
 
 def fetch_and_extract(cache, arch):
     pkgs = parse_packages(cache, arch)
-    names = dep_closure(['octave', 'gnuplot'], pkgs)
+    # termux-licenses liefert die Ziele der Copyright-Symlinks (share/LICENSES)
+    names = dep_closure(['octave', 'gnuplot', 'termux-licenses'], pkgs)
     debdir = f'{cache}/debs-{arch}'
     os.makedirs(debdir, exist_ok=True)
 
     def dl(n):
         out = f'{debdir}/{n}.deb'
-        if not os.path.exists(out) or os.path.getsize(out) < 1000:
-            run(['curl', '-sL', '--retry', '3', '-o', out,
-                 f'{TERMUX}/{pkgs[n]["Filename"]}'])
+        if valid_deb(out, pkgs[n]):
+            return n
+        tmp = out + '.tmp'
+        url = f'{TERMUX}/{pkgs[n]["Filename"]}'
+        run(['curl', '-fsSL', '--retry', '3', '-o', tmp, url])
+        if not valid_deb(tmp, pkgs[n]):
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            raise SystemExit(f'invalid or incomplete package: {url}')
+        os.replace(tmp, out)
         return n
 
     with ThreadPoolExecutor(6) as ex:
         list(ex.map(dl, sorted(names)))
 
     stg = f'{cache}/stg-{arch}'
-    if not os.path.exists(stg):
+    manifest_path = f'{cache}/stg-{arch}.manifest'
+    manifest = '\n'.join(f'{n} {pkgs[n]["Filename"]}' for n in sorted(names))
+    done = (os.path.exists(stg) and os.path.isfile(manifest_path)
+            and open(manifest_path).read() == manifest)
+    if not done:
+        if os.path.exists(stg):
+            shutil.rmtree(stg)
         os.makedirs(stg)
         for n in sorted(names):
             subprocess.run(['dpkg-deb', '-x', f'{debdir}/{n}.deb', stg], check=True)
+        with open(manifest_path, 'w') as mf:
+            mf.write(manifest)
     return f'{stg}/{PREFIX}'
 
 
@@ -248,10 +308,14 @@ def build_runtime(cache, arch):
         '</fontconfig>\n')
 
     # license (GPLv3) + termux copyright notice
-    for src, dst in [('/usr/share/common-licenses/GPL-3', 'COPYING.txt'),
-                     (f'{root}/share/doc/octave/copyright', 'OCTAVE-COPYRIGHT.txt')]:
-        if os.path.exists(src):
-            shutil.copy2(src, f'{oct_home}/{dst}')
+    for src, dst, fallback in [
+            ('/usr/share/common-licenses/GPL-3', 'COPYING.txt', f'{REPO}/LICENSE'),
+            (f'{root}/share/doc/octave/copyright', 'OCTAVE-COPYRIGHT.txt', None)]:
+        if not os.path.exists(src) and fallback and os.path.exists(fallback):
+            src = fallback
+        if not os.path.exists(src):
+            raise SystemExit(f'license file missing: {src}')
+        shutil.copy2(src, f'{oct_home}/{dst}')
 
     zpath = f'{REPO}/app/src/main/assets/octave-data.zip'
     os.makedirs(os.path.dirname(zpath), exist_ok=True)
