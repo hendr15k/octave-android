@@ -9,5 +9,6 @@ docs/*.tmp
 app/src/main/jniLibs/
 app/src/main/assets/octave-data.zip
 app/src/main/assets/octave-aliases-*.txt
+app/src/main/assets/octave-pyalias-*.txt
 app/src/main/assets/octave-octfiles.txt
 __pycache__/

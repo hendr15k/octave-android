@@ -127,5 +127,29 @@ final class Examples {
                     "plot(sortiert);\n" +
                     "grid on;\n" +
                     "title('Sortierte Messwerte');\n"},
+            {"symbolisch.m",
+                    "% Symbolisches Rechnen mit syms (Paket symbolic, SymPy)\n" +
+                    "syms x\n" +
+                    "f = x^3 - 2*x + 1;\n" +
+                    "printf('Ableitung von f: ');\n" +
+                    "disp(diff(f, x));\n" +
+                    "printf('Stammfunktion: ');\n" +
+                    "disp(int(f, x));\n" +
+                    "printf('Nullstellen: ');\n" +
+                    "disp(solve(f, x));\n" +
+                    "printf('Faktorisiert: ');\n" +
+                    "disp(factor(f));\n" +
+                    "printf('Grenzwert von sin(x)/x fuer x->0: ');\n" +
+                    "disp(limit(sin(x)/x, x, 0));\n" +
+                    "printf('Fourier von sin(x): ');\n" +
+                    "disp(fourier(sin(x)));\n" +
+                    "printf('Laplace von x^2: ');\n" +
+                    "disp(laplace(x^2));\n" +
+                    "syms a positive\n" +
+                    "printf('Partialbruch: ');\n" +
+                    "disp(partfrac(1/(x^2-a^2), x));\n" +
+                    "syms y\n" +
+                    "printf('Integral sin(x)*exp(x): ');\n" +
+                    "disp(int(sin(x)*exp(x), x));\n"},
     };
 }

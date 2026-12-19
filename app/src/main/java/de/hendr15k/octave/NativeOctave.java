@@ -26,7 +26,7 @@ import java.util.zip.ZipInputStream;
  * entpackt im App-Datenverzeichnis.
  */
 final class NativeOctave {
-    static final String RUNTIME_STAMP = "octave-11.3.0-termux7";
+    static final String RUNTIME_STAMP = "octave-11.3.0-termux8";
 
     interface Listener {
         void onOutput(String text, boolean error);
@@ -158,6 +158,7 @@ final class NativeOctave {
             supportDir.mkdirs();
             runDir.mkdirs();
             createLibraryAliases();
+            createPythonModuleAliases();
             createBinAliases();
             writeSupportFiles();
 
@@ -211,11 +212,40 @@ final class NativeOctave {
         }
     }
 
-    /** gnuplot muss unter dem Namen "gnuplot" im PATH auffindbar sein. */
+    /** gnuplot muss unter dem Namen "gnuplot" im PATH auffindbar sein;
+     *  python3 ist die Bruecke des Symbolic-Pakets zu SymPy. */
     private void createBinAliases() {
         binDir.mkdirs();
         ensureSymlink(new File(binDir, "gnuplot").toPath(),
                 new File(libDir, "libgnuplotbin.so").toPath());
+        ensureSymlink(new File(binDir, "python3").toPath(),
+                new File(libDir, "libpythoncli.so").toPath());
+    }
+
+    /**
+     * Python-Erweiterungsmodule liegen als libpym_*.so im nativeLibraryDir
+     * (W^X: das App-Datenverzeichnis ist nicht ausfuehrbar). Damit Python sie
+     * unter ihren echten Namen in lib-dynload findet, bekommen sie dort
+     * Symlinks: Zeilen "relpfad=libpym_....so" in octave-pyalias-<abi>.txt.
+     */
+    private void createPythonModuleAliases() throws IOException {
+        String assetName = "octave-pyalias-" + androidAbi() + ".txt";
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(
+                ctx.getAssets().open(assetName), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                int eq = line.indexOf('=');
+                if (eq <= 0) continue;
+                String relPath = line.substring(0, eq).trim();
+                String libName = line.substring(eq + 1).trim();
+                File target = new File(libDir, libName);
+                if (!target.exists()) continue;
+                File link = new File(home, relPath);
+                File parent = link.getParentFile();
+                if (parent != null) parent.mkdirs();
+                ensureSymlink(link.toPath(), target.toPath());
+            }
+        }
     }
 
     private String androidTriple() {
@@ -240,6 +270,10 @@ final class NativeOctave {
                 "  warning (\"off\", \"Octave:gnuplot-graphics\");\n" +
                 "  warning (\"off\", \"print:nogs\");\n" +
                 "  warning (\"off\", \"Octave:function-name-clash\");\n" +
+                "  try\n" +
+                "    pkg (\"load\", \"symbolic\");\n" +
+                "  catch\n" +
+                "  end_try_catch\n" +
                 "  graphics_toolkit (\"gnuplot\");\n" +
                 "  set (0, \"defaultfigurevisible\", \"off\");\n" +
                 "  unwind_protect\n" +
@@ -309,6 +343,14 @@ final class NativeOctave {
             String eval = "__app_main__('" + scriptPath + "', '" + outPath + "')";
 
             String octPath = RunSpec.pathArgument(supportDir, script, ':');
+            // Lokale Hilfsfunktionen im scripts-Ordner sind auch fuer Skripte
+            // ausserhalb (vom Handy geoeffnete Dateien) auf dem Suchpfad.
+            File scriptsDir = new File(ctx.getFilesDir(), "scripts");
+            File scriptDir = script.getParentFile();
+            if (scriptsDir.isDirectory()
+                    && (scriptDir == null || !scriptsDir.getAbsolutePath().equals(scriptDir.getAbsolutePath()))) {
+                octPath += ":" + scriptsDir.getAbsolutePath();
+            }
 
             ProcessBuilder pb = new ProcessBuilder(
                     new File(libDir, "liboctavecli.so").getAbsolutePath(),
@@ -329,6 +371,9 @@ final class NativeOctave {
                     new File(home, "etc/fonts/fonts.conf").getAbsolutePath());
             pb.environment().put("LANG", "C.UTF-8");
             pb.environment().put("LC_ALL", "C.UTF-8");
+            // Python (Symbolic-Paket): Stdlib + SymPy/mpmath liegen im App-Datenverzeichnis
+            pb.environment().put("PYTHONHOME", new File(home, "python").getAbsolutePath());
+            pb.environment().put("PYTHONNOUSERSITE", "1");
 
             p = pb.start();
             if (control.attach(p)) {

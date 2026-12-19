@@ -12,6 +12,7 @@ Usage: python3 tools/prepare-octave-runtime.py [--cache DIR] [aarch64 x86_64]
 """
 import gzip
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -24,7 +25,13 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_CACHE = os.path.join(REPO, 'build', 'octave-runtime-cache')
 TERMUX = 'https://packages.termux.dev/apt/termux-main'
 PREFIX = 'data/data/com.termux/files/usr'
-SKIP_PKGS = {'clang', 'make', 'ghostscript', 'python', 'xorg-util-macros', 'xorgproto'}
+SKIP_PKGS = {'clang', 'make', 'ghostscript', 'xorg-util-macros', 'xorgproto'}
+# Symbolic-Paket (Octave Forge) + reine Python-Wheels fuer SymPy/mpmath
+SYMBOLIC_VERSION = '3.2.2'
+SYMBOLIC_URL = ('https://sourceforge.net/projects/octave/files/Octave%20Forge%20'
+                'Packages/Individual%20Package%20Releases/'
+                f'symbolic-{SYMBOLIC_VERSION}.tar.gz/download')
+PY_WHEELS = [('sympy', '1.14.0'), ('mpmath', '1.4.1')]
 SYSTEM_LIBS = re.compile(
     r'^(libc\.so|libm\.so|libdl\.so|liblog\.so|libandroid\.so|libOpenSLES\.so|'
     r'libstdc\+\+\.so|libEGL\.so|libGLESv?[0-9]*\.so|libmediandk\.so|libvulkan\.so|'
@@ -123,8 +130,9 @@ def valid_deb(path, meta):
 
 def fetch_and_extract(cache, arch):
     pkgs = parse_packages(cache, arch)
-    # termux-licenses liefert die Ziele der Copyright-Symlinks (share/LICENSES)
-    names = dep_closure(['octave', 'gnuplot', 'termux-licenses'], pkgs)
+    # termux-licenses liefert die Ziele der Copyright-Symlinks (share/LICENSES);
+    # python traegt den Bruecken-Interpreter fuer das Symbolic-Paket bei.
+    names = dep_closure(['octave', 'gnuplot', 'termux-licenses', 'python'], pkgs)
     debdir = f'{cache}/debs-{arch}'
     os.makedirs(debdir, exist_ok=True)
 
@@ -167,6 +175,81 @@ def elf_dyn(fp):
     return (so.group(1) if so else None), re.findall(r'\(NEEDED\).*\[(.+?)\]', out)
 
 
+def fetch_file(url, path):
+    """Laedt url nach path, falls die Datei noch nicht (vollstaendig) da ist."""
+    if os.path.isfile(path) and os.path.getsize(path) > 1000:
+        return path
+    tmp = path + '.tmp'
+    run(['curl', '-fsSL', '-L', '--retry', '3', '-o', tmp, url])
+    os.replace(tmp, path)
+    return path
+
+
+def pypi_wheel(cache, name, version):
+    """Laedt ein reines py3-none-any-Wheel von PyPI in den Cache."""
+    outdir = os.path.join(cache, 'wheels')
+    os.makedirs(outdir, exist_ok=True)
+    meta = json.loads(run(['curl', '-fsSL', '--retry', '3',
+                           f'https://pypi.org/pypi/{name}/{version}/json']))
+    url = None
+    for u in meta.get('urls', []):
+        if u.get('filename', '').endswith('-py3-none-any.whl'):
+            url = u['url']
+            break
+    if not url:
+        raise SystemExit(f'no pure-python wheel for {name}=={version}')
+    return fetch_file(url, os.path.join(outdir, os.path.basename(url.split('?')[0])))
+
+
+def extract_wheel(wheel, dest, drop_prefixes=('',)):
+    """Entpackt ein Wheel nach dest; Tests der grossen Pakete werden ausgelassen."""
+    with zipfile.ZipFile(wheel) as z:
+        for info in z.infolist():
+            name = info.filename
+            if name.endswith('/'):
+                continue
+            parts = name.split('/')
+            if '.dist-info' in parts[0]:
+                continue
+            if 'tests' in parts[1:-1] and parts[-1].endswith('.py'):
+                continue
+            if any(p.endswith('__pycache__') for p in parts):
+                continue
+            out = os.path.join(dest, name)
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            with z.open(info) as src, open(out, 'wb') as dst:
+                shutil.copyfileobj(src, dst)
+
+
+def install_symbolic(cache, oct_home):
+    """Legt das Octave-Paket symbolic (m-Files + packinfo) ins Runtime-Datenverzeichnis."""
+    tpath = os.path.join(cache, f'symbolic-{SYMBOLIC_VERSION}.tar.gz')
+    fetch_file(SYMBOLIC_URL, tpath)
+    srcdir = os.path.join(cache, f'symbolic-{SYMBOLIC_VERSION}')
+    if os.path.isdir(srcdir):
+        shutil.rmtree(srcdir)
+    os.makedirs(srcdir)
+    subprocess.run(['tar', 'xzf', tpath, '-C', srcdir], check=True)
+    src = os.path.join(srcdir, f'symbolic-{SYMBOLIC_VERSION}')
+    pkgdir = os.path.join(oct_home, 'share/octave/packages', f'symbolic-{SYMBOLIC_VERSION}')
+    shutil.copytree(os.path.join(src, 'inst'), pkgdir)
+    packinfo = os.path.join(pkgdir, 'packinfo')
+    os.makedirs(packinfo, exist_ok=True)
+    for f in ['DESCRIPTION', 'COPYING', 'CITATION', 'NEWS', 'INDEX']:
+        fp = os.path.join(src, f)
+        if os.path.isfile(fp):
+            shutil.copy2(fp, os.path.join(packinfo, f))
+    # Paketdatenbank (global_list, von Octave mit __OH__-Pfad abgelegt)
+    db_src = os.path.join(REPO, 'tools', 'octave_packages')
+    db_dir = os.path.join(oct_home, 'share/octave/site/api-v61')
+    os.makedirs(db_dir, exist_ok=True)
+    if os.path.isfile(db_src):
+        shutil.copy2(db_src, os.path.join(db_dir, 'octave_packages'))
+    else:
+        sys.stderr.write('WARNUNG: tools/octave_packages fehlt '
+                         '(pkg load symbolic nicht registriert)\n')
+
+
 def build_runtime(cache, arch):
     root = fetch_and_extract(cache, arch)
     # Gather all ELF files in lib/, octave oct dirs and bin/
@@ -191,11 +274,26 @@ def build_runtime(cache, arch):
                 so, needed = elf_dyn(fp)
                 info[rel] = {'soname': so, 'needed': needed}
 
+    # Python-Interpreter aus dem Termux-Paket (Bruecke fuer das Symbolic-Paket)
+    pyexe = None
+    for f in sorted(os.listdir(f'{root}/bin')):
+        if not re.fullmatch(r'python3\.\d+', f):
+            continue
+        fp = f'{root}/bin/{f}'
+        if os.path.islink(fp) or not os.path.isfile(fp):
+            continue
+        with open(fp, 'rb') as fh:
+            if fh.read(4) == b'\x7fELF':
+                pyexe = f
+    if not pyexe:
+        raise SystemExit(f'python runtime missing for {arch}')
+    pyver = pyexe[len('python'):]
+
     smap = {}
     for rel, i in info.items():
         smap.setdefault(i['soname'] or os.path.basename(rel), []).append(rel)
 
-    roots = ['bin/octave-cli-11.3.0', 'bin/gnuplot',
+    roots = ['bin/octave-cli-11.3.0', 'bin/gnuplot', f'bin/{pyexe}',
              'lib/octave/11.3.0/liboctinterp.so', 'lib/octave/11.3.0/liboctave.so',
              'lib/octave/11.3.0/liboctmex.so'] + [r for r in info if r.endswith('.oct')]
     seen, missing, q = set(), set(), list(roots)
@@ -237,6 +335,8 @@ def build_runtime(cache, arch):
             outputs['liboctavecli.so'] = (rp, 'bin', 'octave-cli')
         elif rel == 'bin/gnuplot':
             outputs['libgnuplotbin.so'] = (rp, 'bin', 'gnuplot')
+        elif rel == f'bin/{pyexe}':
+            outputs['libpythoncli.so'] = (rp, 'bin', 'python3')
         else:
             final = lib_name(name)
             if final != name:
@@ -252,6 +352,31 @@ def build_runtime(cache, arch):
         dst = f'{jni}/{final}'
         shutil.copy2(rp, dst)
         os.chmod(dst, 0o755)
+
+    # Python-Erweiterungsmodule (.so) duerfen ab targetSdk 29 nicht aus dem
+    # App-Datenverzeichnis geladen werden (W^X) und muessen lib*.so heissen.
+    # Sie wandern als libpym_*.so ins nativeLibraryDir; der App-Start legt im
+    # lib-dynload-Ordner Symlinks mit den Originalnamen an (octave-pyalias).
+    pystd = f'{root}/lib/python{pyver}'
+    pymods = {}
+    pyaliases = []
+    for dp, _dn, files in os.walk(pystd):
+        for f in sorted(files):
+            if not f.endswith('.so'):
+                continue
+            fp = os.path.join(dp, f)
+            if os.path.islink(fp):
+                fp = os.path.realpath(fp)
+            safe = 'libpym_' + re.sub(r'[^A-Za-z0-9]', '_', f[:-3]) + '.so'
+            pymods[safe] = fp
+            relp = os.path.relpath(fp, root)  # lib/python3.14/lib-dynload/...
+            pyaliases.append(f'python/{relp}={safe}')
+    for safe, fp in pymods.items():
+        dst = f'{jni}/{safe}'
+        shutil.copy2(fp, dst)
+        os.chmod(dst, 0o755)
+    with open(f'{REPO}/app/src/main/assets/octave-pyalias-{abi}.txt', 'w') as f:
+        f.write('\n'.join(sorted(pyaliases)) + '\n')
 
     # Android only extracts files named lib*.so from lib/<abi>/.
     # Versioned libraries are shipped under a sanitized name; the app restores
@@ -279,6 +404,26 @@ def build_runtime(cache, arch):
     os.makedirs(f'{oct_home}/share/fonts/TTF')
     for f in ['DejaVuSans.ttf', 'DejaVuSans-Bold.ttf', 'DejaVuSansMono.ttf', 'DejaVuSerif.ttf']:
         shutil.copy2(f'{root}/share/fonts/TTF/{f}', f'{oct_home}/share/fonts/TTF/{f}')
+
+    # Python-Stdlib (ohne .so: die liegen als libpym_*.so im nativeLibraryDir)
+    # + SymPy/mpmath + Octave-Paket symbolic (m-Files, reines Octave)
+    # Zweite ABI: beide Datenpakete werden nacheinander in denselben Zip
+    # ueberschrieben, daher die _sysconfigdata-Datei der jeweils anderen
+    # Plattform mit kopieren (96 KB, beide sind klein und harmlos).
+    shutil.copytree(pystd, f'{oct_home}/python/lib/python{pyver}',
+                    ignore=shutil.ignore_patterns('*.so', '__pycache__'))
+    for other in ('aarch64', 'x86_64'):
+        if other == arch:
+            continue
+        for fp in os.listdir(f'{cache}/stg-{other}/{PREFIX}/lib/python{pyver}'):
+            if fp.startswith('_sysconfigdata') and fp.endswith('.py'):
+                shutil.copy2(f'{cache}/stg-{other}/{PREFIX}/lib/python{pyver}/{fp}',
+                             f'{oct_home}/python/lib/python{pyver}/{fp}')
+    site = f'{oct_home}/python/lib/python{pyver}/site-packages'
+    os.makedirs(site, exist_ok=True)
+    for name, version in PY_WHEELS:
+        extract_wheel(pypi_wheel(cache, name, version), site)
+    install_symbolic(cache, oct_home)
 
     # PKG_ADD template: autoload entries point into nativeLibraryDir
     triples = [d for d in os.listdir(f'{root}/lib/octave/11.3.0/oct')
@@ -326,7 +471,7 @@ def build_runtime(cache, arch):
                 z.write(fp, os.path.relpath(fp, oct_home))
 
     lib_mb = sum(os.path.getsize(os.path.join(jni, f)) for f in os.listdir(jni)) / 1e6
-    print(f'{arch}: {len(outputs)} ELF files, libs {lib_mb:.1f} MB, '
+    print(f'{arch}: {len(outputs)} ELF files + {len(pymods)} py-Module, libs {lib_mb:.1f} MB, '
           f'data zip {os.path.getsize(zpath)/1e6:.1f} MB, oct triple {triple}')
 
 

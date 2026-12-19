@@ -3,12 +3,16 @@ package de.hendr15k.octave;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.database.Cursor;
 import android.graphics.Insets;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.Spanned;
@@ -30,6 +34,8 @@ import android.widget.ImageView;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
@@ -52,6 +58,11 @@ public class MainActivity extends Activity {
     private NativeOctave octave;
     private Thread runThread;
     private String currentFileName = "skript.m";
+    // Datei ausserhalb des App-Ordners (Android-Dateiauswahl): dorthin wird gespeichert.
+    private Uri currentUri;
+    private static final int REQ_OPEN_DOCUMENT = 1001;
+    private static final int REQ_CREATE_DOCUMENT = 1002;
+    private static final long MAX_IMPORT_BYTES = 4L * 1024 * 1024;
     private int currentTab = 0; // 0 Editor, 1 Konsole, 2 Plot
     private boolean running = false;
 
@@ -110,12 +121,28 @@ public class MainActivity extends Activity {
 
         SharedPreferences prefs = getSharedPreferences("octave", Context.MODE_PRIVATE);
         String savedName = prefs.getString("current_file", "skript.m");
-        String content = readScriptFile(savedName);
-        if (content == null) {
-            content = Examples.WELCOME;
-            savedName = "skript.m";
+        String content = null;
+        String savedUri = prefs.getString("current_uri", null);
+        if (savedUri != null) {
+            try {
+                Uri uri = Uri.parse(savedUri);
+                content = readUriText(uri);
+                if (content != null) {
+                    currentUri = uri;
+                    currentFileName = scriptNameFrom(displayName(uri));
+                }
+            } catch (Exception ignored) {
+                currentUri = null;
+            }
         }
-        currentFileName = savedName;
+        if (content == null) {
+            content = readScriptFile(savedName);
+            if (content == null) {
+                content = Examples.WELCOME;
+                savedName = "skript.m";
+            }
+            currentFileName = savedName;
+        }
         editor.setText(content);
         editor.setSelection(editor.getText().length());
         updateSubtitle();
@@ -271,23 +298,43 @@ public class MainActivity extends Activity {
 
     private void saveCurrent() {
         String content = editor.getText().toString();
+        if (currentUri != null) {
+            try {
+                try (OutputStream out = getContentResolver().openOutputStream(currentUri, "wt")) {
+                    if (out == null) throw new IOException("kein Schreibzugriff");
+                    out.write(content.getBytes(StandardCharsets.UTF_8));
+                }
+                getSharedPreferences("octave", Context.MODE_PRIVATE).edit()
+                        .putString("current_file", currentFileName)
+                        .putString("current_uri", currentUri.toString()).apply();
+                return;
+            } catch (Exception e) {
+                Toast.makeText(this,
+                        "Speichern an der Datei des Handys fehlgeschlagen, Kopie im App-Ordner",
+                        Toast.LENGTH_LONG).show();
+                currentUri = null;
+            }
+        }
         try {
             writeFile(new File(scriptsDir(), currentFileName), content);
         } catch (IOException e) {
             Toast.makeText(this, "Speichern fehlgeschlagen", Toast.LENGTH_SHORT).show();
         }
         getSharedPreferences("octave", Context.MODE_PRIVATE)
-                .edit().putString("current_file", currentFileName).apply();
+                .edit().putString("current_file", currentFileName)
+                .remove("current_uri").apply();
     }
 
     private void showMainMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add(0, 1, 0, "Datei öffnen");
-        menu.getMenu().add(0, 2, 0, "Speichern unter …");
-        menu.getMenu().add(0, 3, 0, "Neues Skript");
-        menu.getMenu().add(0, 4, 0, "Beispiele");
-        menu.getMenu().add(0, 5, 0, "Konsole leeren");
-        menu.getMenu().add(0, 6, 0, "Über Octave");
+        menu.getMenu().add(0, 2, 0, "Aus Dateien öffnen …");
+        menu.getMenu().add(0, 3, 0, "Speichern unter …");
+        menu.getMenu().add(0, 4, 0, "In Dateien speichern …");
+        menu.getMenu().add(0, 5, 0, "Neues Skript");
+        menu.getMenu().add(0, 6, 0, "Beispiele");
+        menu.getMenu().add(0, 7, 0, "Konsole leeren");
+        menu.getMenu().add(0, 8, 0, "Über Octave");
         menu.setOnMenuItemClickListener(this::onMenuItem);
         menu.show();
     }
@@ -295,11 +342,13 @@ public class MainActivity extends Activity {
     private boolean onMenuItem(MenuItem item) {
         switch (item.getItemId()) {
             case 1: showOpenDialog(); return true;
-            case 2: showSaveAsDialog(); return true;
-            case 3: newScript(); return true;
-            case 4: showExamplesDialog(); return true;
-            case 5: clearConsole(); return true;
-            case 6: showAboutDialog(); return true;
+            case 2: startOpenDocument(); return true;
+            case 3: showSaveAsDialog(); return true;
+            case 4: startCreateDocument(); return true;
+            case 5: newScript(); return true;
+            case 6: showExamplesDialog(); return true;
+            case 7: clearConsole(); return true;
+            case 8: showAboutDialog(); return true;
             default: return false;
         }
     }
@@ -308,6 +357,7 @@ public class MainActivity extends Activity {
         saveCurrent();
         // Freien Namen waehlen: ein bereits vorhandenes skript.m darf nicht
         // still ueberschrieben werden.
+        currentUri = null;
         currentFileName = ScriptFiles.uniqueName(scriptsDir(), "skript");
         editor.setText(Examples.WELCOME);
         editor.setSelection(0);
@@ -324,17 +374,26 @@ public class MainActivity extends Activity {
         for (int i = 0; i < files.length; i++) names[i] = files[i].getName();
         return names;
     }
-
     private void showOpenDialog() {
         saveCurrent();
-        String[] names = listScripts();
-        if (names.length == 0) {
+        File[] files = scriptsDir().listFiles((dir, name) -> name.endsWith(".m"));
+        if (files == null || files.length == 0) {
             Toast.makeText(this, "Keine Skripte vorhanden", Toast.LENGTH_SHORT).show();
             return;
         }
+        Arrays.sort(files, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+        final String[] names = new String[files.length];
+        final String[] labels = new String[files.length];
+        java.text.SimpleDateFormat fmt =
+                new java.text.SimpleDateFormat("dd.MM. HH:mm", java.util.Locale.GERMANY);
+        for (int i = 0; i < files.length; i++) {
+            names[i] = files[i].getName();
+            labels[i] = files[i].getName() + "\n" + humanSize(files[i].length())
+                    + "  ·  " + fmt.format(new java.util.Date(files[i].lastModified()));
+        }
         AlertDialog.Builder b = new AlertDialog.Builder(this);
         b.setTitle("Skript öffnen");
-        b.setItems(names, (dialog, which) -> openScript(names[which]));
+        b.setItems(labels, (dialog, which) -> openScript(names[which]));
         b.setNegativeButton("Abbrechen", null);
         AlertDialog d = b.create();
         d.show();
@@ -342,7 +401,7 @@ public class MainActivity extends Activity {
         android.widget.ListView lv = d.getListView();
         lv.setOnItemLongClickListener((parent, view, position, id) -> {
             String name = names[position];
-            if (name.equals(currentFileName)) {
+            if (name.equals(currentFileName) && currentUri == null) {
                 // Sonst wuerde saveCurrent() die Datei beim naechsten
                 // Wechsel/onPause still wieder anlegen.
                 Toast.makeText(this, "Geöffnetes Skript kann nicht gelöscht werden",
@@ -365,18 +424,124 @@ public class MainActivity extends Activity {
         });
     }
 
+    private static String humanSize(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return String.format(java.util.Locale.GERMANY, "%.1f KB", bytes / 1024.0);
+        return String.format(java.util.Locale.GERMANY, "%.1f MB", bytes / (1024.0 * 1024.0));
+    }
+
     private void openScript(String name) {
         String content = readScriptFile(name);
         if (content == null) {
             Toast.makeText(this, "Datei nicht gefunden", Toast.LENGTH_SHORT).show();
             return;
         }
+        currentUri = null;
         currentFileName = name;
         editor.setText(content);
         editor.setSelection(0);
         updateSubtitle();
         saveCurrent();
         showTab(0);
+    }
+
+    // --- Android-Dateiauswahl (Storage Access Framework) -------------------
+
+    private void startOpenDocument() {
+        saveCurrent();
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        try {
+            startActivityForResult(i, REQ_OPEN_DOCUMENT);
+        } catch (Exception e) {
+            Toast.makeText(this, "Keine Dateiauswahl verfügbar", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void startCreateDocument() {
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_TITLE, currentFileName);
+        try {
+            startActivityForResult(i, REQ_CREATE_DOCUMENT);
+        } catch (Exception e) {
+            Toast.makeText(this, "Keine Dateiauswahl verfügbar", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private static String scriptNameFrom(String display) {
+        String n = display == null ? "" : display.trim();
+        // Dokument-Anbieter haengen bei MIME text/plain gern ".txt" an
+        // (aus "foo.m" wird "foo.m.txt") - fuer Skriptnamen wieder entfernen.
+        if (n.toLowerCase(java.util.Locale.ROOT).endsWith(".txt")) {
+            n = n.substring(0, n.length() - 4);
+        }
+        return ScriptFiles.normalizeName(n);
+    }
+
+    private String displayName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri,
+                new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                String n = c.getString(0);
+                if (n != null && !n.isEmpty()) return n;
+            }
+        } catch (Exception ignored) { }
+        String seg = uri.getLastPathSegment();
+        return seg != null && !seg.isEmpty() ? seg : "datei.m";
+    }
+
+    private String readUriText(Uri uri) throws IOException {
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) return null;
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                if (bos.size() + n > MAX_IMPORT_BYTES) return null;
+                bos.write(buf, 0, n);
+            }
+            return bos.toString("UTF-8");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        try {
+            getContentResolver().takePersistableUriPermission(uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        } catch (Exception ignored) { }
+        if (requestCode == REQ_OPEN_DOCUMENT) {
+            try {
+                String text = readUriText(uri);
+                if (text == null) {
+                    Toast.makeText(this, "Datei zu groß oder nicht lesbar", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                currentUri = uri;
+                currentFileName = scriptNameFrom(displayName(uri));
+                editor.setText(text);
+                editor.setSelection(0);
+                updateSubtitle();
+                saveCurrent();
+                showTab(0);
+                Toast.makeText(this, "Geöffnet: " + currentFileName, Toast.LENGTH_SHORT).show();
+            } catch (Exception e) {
+                Toast.makeText(this, "Datei konnte nicht gelesen werden", Toast.LENGTH_SHORT).show();
+            }
+        } else if (requestCode == REQ_CREATE_DOCUMENT) {
+            currentUri = uri;
+            currentFileName = scriptNameFrom(displayName(uri));
+            updateSubtitle();
+            saveCurrent();
+            Toast.makeText(this, "Gespeichert: " + currentFileName, Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void showSaveAsDialog() {
@@ -406,6 +571,7 @@ public class MainActivity extends Activity {
     }
 
     private void saveAs(String name) {
+        currentUri = null;
         currentFileName = name;
         updateSubtitle();
         saveCurrent();
@@ -449,7 +615,23 @@ public class MainActivity extends Activity {
     private void runScript() {
         if (running) return;
         saveCurrent();
-        final File script = new File(scriptsDir(), currentFileName);
+        final File script;
+        if (currentUri != null) {
+            // Datei liegt auf dem Handy: Laufkopie im eigenen Ordner ablegen
+            // (der Editor-Inhalt ist die Quelle, nicht die Datei auf der SD-Karte).
+            File externDir = new File(getFilesDir(), "extern");
+            externDir.mkdirs();
+            script = new File(externDir, currentFileName);
+            try {
+                writeFile(script, editor.getText().toString());
+            } catch (IOException e) {
+                Toast.makeText(this, "Skript konnte nicht vorbereitet werden",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+        } else {
+            script = new File(scriptsDir(), currentFileName);
+        }
         clearConsole();
         plotContainer.removeAllViews();
         plotHint.setVisibility(View.VISIBLE);
