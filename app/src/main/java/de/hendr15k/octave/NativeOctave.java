@@ -239,6 +239,7 @@ final class NativeOctave {
                 "function __app_main__ (script_file, outdir)\n" +
                 "  warning (\"off\", \"Octave:gnuplot-graphics\");\n" +
                 "  warning (\"off\", \"print:nogs\");\n" +
+                "  warning (\"off\", \"Octave:function-name-clash\");\n" +
                 "  graphics_toolkit (\"gnuplot\");\n" +
                 "  set (0, \"defaultfigurevisible\", \"off\");\n" +
                 "  unwind_protect\n" +
@@ -290,13 +291,18 @@ final class NativeOctave {
             File[] old = plotsDir.listFiles();
             if (old != null) for (File f : old) deleteRecursive(f);
 
-            String scriptPath = script.getAbsolutePath().replace("'", "''");
+            // Skript in einen separaten Lauf-Ordner kopieren und das
+            // Originalverzeichnis in den Suchpfad legen. Octave wuerde eine
+            // Datei auf dem Suchpfad sonst als Funktionsdatei behandeln:
+            // Skripte mit eingebetteten Funktionen (funktionen.m) wuerden
+            // dann als Funktion statt als Skript laufen. Die Kopie liegt
+            // ausserhalb des Suchpfads, waehrend files/scripts lokale
+            // Hilfsfunktionen (dz.m, GP-Helfer) bereitstellt.
+            File runScript = RunSpec.copyToRunDir(runDir, script);
+            String scriptPath = runScript.getAbsolutePath().replace("'", "''");
             String outPath = plotsDir.getAbsolutePath().replace("'", "''");
             String eval = "__app_main__('" + scriptPath + "', '" + outPath + "')";
 
-            // Skriptverzeichnis in den Suchpfad legen: sonst findet Octave
-            // lokale Hilfsfunktionen (dz.m, GP-Helfer) in files/scripts nicht,
-            // weil Arbeitsverzeichnis und HOME octave-home sind.
             String octPath = RunSpec.pathArgument(supportDir, script, ':');
 
             ProcessBuilder pb = new ProcessBuilder(
