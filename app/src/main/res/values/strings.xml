@@ -9,6 +9,7 @@
     <string name="tab_plot">Plot</string>
     <string name="clear_console">Konsole leeren</string>
     <string name="ready">bereit</string>
+    <string name="preparing">GNU Octave wird entpackt …</string>
     <string name="running">läuft …</string>
     <string name="plot_hint">Noch kein Plot. Führe ein Skript mit plot(x, y) aus.</string>
     <string name="menu_open">Datei öffnen</string>
@@ -17,5 +18,5 @@
     <string name="menu_examples">Beispiele</string>
     <string name="menu_about">Über Octave</string>
     <string name="about_title">Über Octave</string>
-    <string name="about_text">Octave ist eine eigenständige, native Android-App mit einem in Java geschriebenen, Octave-kompatiblen Interpreter (Matrizen, komplexe Zahlen, Funktionen, Kontrollfluss, FFT, Plots). Sie enthält keinen Code des GNU-Octave-Projekts und ist nicht mit ihm verbunden.\n\nTastatur-Leiste unten fügt häufige Zeichen ein. Skripte werden im internen Ordner „scripts“ gespeichert und können über das Menü (⋮) geöffnet werden.</string>
+    <string name="about_text">Diese App enthält echtes GNU Octave 11.3.0 (CLI) als Rechenkern, gebaut aus den Termux-Paketen für Android. Skripte werden von octave-cli ausgeführt, Plots über das Gnuplot-Toolkit als PNG gerendert.\n\nGNU Octave ist freie Software unter der GNU GPL v3. Quellcode und Build-Verfahren (tools/prepare-octave-runtime.py) liegen im Projekt-Repository; der vollständige Lizenztext ist der App beigelegt (COPYING.txt).\n\nTastatur-Leiste unten fügt häufige Zeichen ein. Skripte werden im internen Ordner „scripts“ gespeichert und können über das Menü (⋮) geöffnet werden.</string>
 </resources>

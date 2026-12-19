@@ -195,11 +195,19 @@
             android:orientation="vertical"
             android:visibility="gone">
 
-            <de.hendr15k.octave.PlotView
-                android:id="@+id/plotView"
+            <ScrollView
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
-                android:layout_weight="1" />
+                android:layout_weight="1"
+                android:background="@color/surface"
+                android:fillViewport="true">
+
+                <LinearLayout
+                    android:id="@+id/plotContainer"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical" />
+            </ScrollView>
 
             <TextView
                 android:id="@+id/plotHint"

@@ -1,56 +1,49 @@
 # Octave für Android
 
-Native Android-App mit einem in Java geschriebenen, Octave-kompatiblen Interpreter für unterwegs: Skripte schreiben, ausführen, Plots ansehen. Keine WebView, keine externen Bibliotheken, kein GNU-Octave-Code – die Skriptsprache ist eine eigene Teilmenge von Octave/MATLAB.
+Native Android-App mit **echtem GNU Octave 11.3.0** als Rechenkern: Skripte schreiben, ausführen, Plots ansehen. Kein eigener Interpreter, keine WebView – die App führt `octave-cli` (GNU Octave CLI) direkt auf dem Gerät aus.
 
 ## Funktionen
 
-- **Editor** mit Zeilennummern, Syntaxhervorhebung (Kommentare, Strings, Schlüsselwörter, Zahlen, Funktionsaufrufe) und Symbolleiste für häufige Zeichen
-- **Konsole** mit Octave-typischer Ausgabe (`x = ...`, `ans = ...`), Fehlermeldungen mit Zeilenangabe und Abbruch-Button
-- **Plot-Ansicht** (eigener Vektor-Canvas): `plot`, `semilogx`, `semilogy`, `loglog`, `hold`, `grid`, Titel/Achsenbeschriftungen, Legende, Linienstile, Farben, Marker
-- **Dateiverwaltung**: Skripte im App-Ordner speichern, öffnen, löschen; sieben mitgelieferte Beispiele (Lineare Algebra, komplexe Zahlen, FFT, Wurfparabel, Funktionen/Rekursion, RC-Tiefpass, Statistik)
+- **Echter GNU Octave-Kern**: vollständige Octave-Sprache (Cells, Structs, `global`/`persistent`, Datei-I/O, `eig`, Toolbox-Funktionen, `pkg`, …) statt einer Teilmenge
+- **Editor** mit Zeilennummern, Syntaxhervorhebung und Symbolleiste für häufige Zeichen
+- **Konsole** mit gestreamter Octave-Ausgabe (`stdout`/`stderr` farbig), Fehlermeldungen mit Datei und Zeile, Abbruch-Button
+- **Plot-Ansicht**: Alle offenen Figuren werden am Skriptende über das Gnuplot-Toolkit als PNG (`pngcairo`, ohne X11/Ghostscript) gerendert und in der App angezeigt
+- **Dateiverwaltung**: Skripte im App-Ordner speichern, öffnen, löschen; sieben mitgelieferte Beispiele
 - Dunkles Design, Tastatur-Resize inkl. Edge-to-Edge-Insets (Android 15)
 
-## Unterstützte Sprache
+## Architektur
 
-- Zahlen: Matrizen/Vektoren/Skalare (column-major), **komplexe Zahlen**, `NaN`/`Inf`, Bereiche `a:s:b`
-- Operatoren: `+ - * / \ ^` (Matrix), `.* ./ .\ .^`, `'` / `.'`, Vergleiche, `& | ~ && ||`, Broadcasting (auch `2x1 .* 1x2`)
-- Kontrollfluss: `if/elseif/else`, `for`, `while`, `do/until`, `switch/case/otherwise`, `break`, `continue`, `return`, `try/catch`
-- Funktionen: `function [a,b] = f(x)` (auch rekursiv, `nargin`/`nargout`), anonyme Funktionen `@(x) ...`, Funktionshandles `@sin`
-- Indexing: `A(i)`, `A(i,j)`, `A(:)`, `A(end)`, logische Masken, Wachstum bei Zuweisung, Löschen mit `A(2,:) = []`
-- Ausgabe: `disp`, `printf`/`fprintf`/`sprintf` (C-Format inkl. `%g`), `format short/long`
-- Mathematik: `sin cos tan asin acos atan atan2 sind cosd tand sinh cosh tanh … exp log log2 log10 sqrt abs angle real imag conj round floor ceil fix mod rem hypot sign`
-- Lineare Algebra: `inv det trace rank norm`, `\` und `/` (Gauss-Jordan mit Pivot), `eig` (reell symmetrisch), `A^n`
-- Matrizen: `zeros ones eye rand randn linspace logspace diag reshape repmat cat horzcat vertcat fliplr flipud rot90 triu tril`, `size length numel ndims rows columns`, `isempty isscalar isvector ismatrix isrow iscolumn ischar isnumeric isreal isequal`
-- Reduktionen: `sum prod cumsum cumprod mean median std var min max any all sort find diff` (mit Dimension, `min/max/sort/find` mit Mehrfachausgabe)
-- Signalverarbeitung: `fft`/`ifft` (auch spaltenweise bei Matrizen), `conv`, `dot`, `cross`
-- Polynome: `polyval`, `roots` (Durand-Kerner, komplexe Wurzeln)
-- Strings: `num2str int2str mat2str str2num str2double char double upper lower strtrim strrep strcmp strcmpi strncmp strcat strfind blanks`
-- Konsole/Umgebung: `clear clc who whos exist error warning tic toc`, Konstanten `pi e Inf NaN eps true false i j`
-- Plots: `plot semilogx semilogy loglog figure close hold grid xlabel ylabel title legend axis`
+Die App bündelt eine aus den Termux-Paketen zusammengestellte GNU-Octave-Laufzeit (Termux baut Octave 11.3.0 gegen Bionic, also direkt für Android):
 
-Nicht unterstützt: Cell-Arrays `{...}`, Structs, `global`/`persistent`, Datei-I/O (`fopen`, `load`, `save`), anonyme Funktionen mit mehreren Ausgaben, allgemeine nicht-symmetrische `eig`.
+- `octave-cli`, `gnuplot`, alle benötigten Shared Libraries und die `.oct`-Plugins liegen im `nativeLibraryDir` des APKs
+- Octave-Daten (`share/octave` m-Files, Fonts, Terminfo, Gnuplot-Daten) werden beim ersten Start aus `assets/octave-data.zip` ins App-Datenverzeichnis entpackt
+- Ausführen erfolgt in einem eigenen `octave-cli`-Prozess mit `OCTAVE_HOME`, `LD_LIBRARY_PATH`, `HOME` in App-Verzeichnissen; „Stopp“ beendet den Prozess
+- Android entpackt aus `lib/<abi>/` nur Dateien, die exakt `lib*.so` heißen. Versionierte Bibliotheken (`libz.so.1` …) werden deshalb unter bereinigtem Namen (`libz_so_1.so`) gebündelt und beim Start als Symlinks mit ihrem echten SONAME in einem zusätzlichen `LD_LIBRARY_PATH`-Verzeichnis bereitgestellt; die `.oct`-Plugins bekommen analog `.oct`-Symlinks, weil Octave den Ladetyp an der Endung erkennt
+- Gnuplot wird über einen `gnuplot`-Symlink im `PATH` gefunden; Octave rendert Plots mit `print -dpngcairo` (kein Ghostscript nötig)
 
-## Beispiele
-
-Mitgeliefert im Menü ⋮ → Beispiele, u. a. FFT-Spektrum, Wurfparabel, RC-Tiefpass-Bode-Plot und ein Skript mit Rekursion und Mehrfachausgabe.
+Der Build-Schritt `tools/prepare-octave-runtime.py` lädt die Termux-Pakete (Octave- und Gnuplot-Abhängigkeitsclosure), extrahiert und prüft die ELF-Abhängigkeiten und erzeugt `app/src/main/jniLibs/<abi>/` sowie `app/src/main/assets/octave-data.zip`. Diese Verzeichnisse sind generiert und nicht eingecheckt.
 
 ## Build
 
-Voraussetzungen: JDK 17, Android SDK (`platforms;android-35`, `build-tools;35.0.0`), Gradle 8.11+.
+Voraussetzungen: JDK 17, Android SDK (`platforms;android-35`, `build-tools;35.0.0`), Gradle 8.11+, Python 3, `dpkg-deb`, `curl`.
 
 ```bash
-# Signatur-Schlüssel im Projekt ablegen: release.keystore + Umgebungsvariablen
-# (KEYSTORE_PATH, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) oder eigenes tools/gradle-signed.sh
+# 1. GNU-Octave-Laufzeit für arm64-v8a und x86_64 erzeugen (lädt Termux-Pakete, ~200 MB Download)
+python3 tools/prepare-octave-runtime.py
+
+# 2. Signatur-Schlüssel bereitstellen (credentials.env mit KEYSTORE_PATH, KEYSTORE_PASSWORD,
+#    KEY_ALIAS, KEY_PASSWORD) und bauen
 sh tools/gradle-signed.sh :app:assembleRelease
-sh tools/gradle-signed.sh :app:testDebugUnitTest
 ```
 
-Das Release-APK liegt danach unter `app/build/outputs/apk/release/app-release.apk`.
+Das Release-APK liegt danach unter `app/build/outputs/apk/release/app-release.apk` (ca. 80 MB, arm64-v8a + x86_64).
 
 ## Tests
 
-- 81 JVM-Unit-Tests für Lexer, Parser, Interpreter, Matrizen, komplexe Zahlen, Funktionen, Reduktionen, FFT, Polynome, Strings, Plot-Aufzeichnung und Fehlerfälle: `EngineTest`
-- UI-Verifikation auf dem Android-Emulator (API 35): Start, Ausführen, alle Beispiele, Konsole, Plots, Fehleranzeige, Stopp eines `while true`-Skripts, Dialoge
+- UI-Smoke-Test auf dem Android-Emulator (API 35, x86_64): alle sieben Beispiele laufen mit Status „bereit“, Ausgaben und Plots (FFT-Spektrum, Wurfparabel, RC-Tiefpass, sortierte Messwerte) visuell geprüft
+- Abbruch eines Endlos-Skripts über „Stopp“ liefert Status „abgebrochen“, gestreamte Ausgabe erscheint während des Laufs
+- Erststart: Entpacken der Laufzeit, Symlink-Aliase und PKG_ADD-Autoload funktionieren auch nach Neuinstallation mit geändertem `nativeLibraryDir`
+- Fehlerfall: Syntaxfehler zeigen Datei und Zeile in der Konsole
 
 ## Screenshots
 
@@ -58,6 +51,6 @@ Das Release-APK liegt danach unter `app/build/outputs/apk/release/app-release.ap
 | --- | --- | --- |
 | ![Editor](docs/screen_editor.png) | ![Konsole](docs/screen_console.png) | ![Plot](docs/screen_plot.png) |
 
-## Hinweis
+## Lizenz
 
-„Octave“ bezeichnet hier die kompatible Skriptsprache. Die App ist ein eigenständiges Projekt und steht in keiner Verbindung zum GNU-Octave-Projekt.
+Die App enthält GNU Octave 11.3.0 (GPLv3, https://octave.org) sowie weitere Freie-Software-Bibliotheken aus Termux. Der vollständige GPL-Lizenztext liegt der App als `COPYING.txt` bei (auch als `LICENSE` im Repository); das Build-Verfahren ist in `tools/prepare-octave-runtime.py` offengelegt. Der Quellcode der App steht unter der GNU GPL v3.

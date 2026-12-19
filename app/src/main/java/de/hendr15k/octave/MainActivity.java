@@ -21,16 +21,15 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import android.graphics.BitmapFactory;
+import android.widget.ImageView;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
-
-import de.hendr15k.octave.engine.Interpreter;
-import de.hendr15k.octave.engine.OctaveError;
-import de.hendr15k.octave.engine.PlotSpec;
 
 public class MainActivity extends Activity {
     private CodeEditor editor;
@@ -43,11 +42,11 @@ public class MainActivity extends Activity {
     private TextView consoleText;
     private ScrollView consoleScroll;
     private TextView statusText;
-    private PlotView plotView;
+    private LinearLayout plotContainer;
     private TextView plotHint;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private volatile Interpreter runningInterp;
+    private NativeOctave octave;
     private Thread runThread;
     private String currentFileName = "skript.m";
     private int currentTab = 0; // 0 Editor, 1 Konsole, 2 Plot
@@ -93,8 +92,9 @@ public class MainActivity extends Activity {
         consoleText = findViewById(R.id.consoleText);
         consoleScroll = findViewById(R.id.consoleScroll);
         statusText = findViewById(R.id.statusText);
-        plotView = findViewById(R.id.plotView);
+        plotContainer = findViewById(R.id.plotContainer);
         plotHint = findViewById(R.id.plotHint);
+        octave = new NativeOctave(this);
 
         editor.setHorizontallyScrolling(false);
         editor.setMinLines(1);
@@ -127,7 +127,18 @@ public class MainActivity extends Activity {
 
         showTab(0);
         updateRunState(false);
-        plotView.setSpec(null);
+        statusText.setText(R.string.preparing);
+        new Thread(() -> {
+            try {
+                octave.prepare();
+                mainHandler.post(() -> {
+                    if (!running) statusText.setText(R.string.ready);
+                });
+            } catch (Throwable t) {
+                String msg = t.getMessage() != null ? t.getMessage() : t.toString();
+                mainHandler.post(() -> statusText.setText("Fehler: " + msg));
+            }
+        }, "octave-prepare").start();
     }
 
     private void updateSubtitle() {
@@ -390,71 +401,84 @@ public class MainActivity extends Activity {
     private void runScript() {
         if (running) return;
         saveCurrent();
-        String src = editor.getText().toString();
+        final File script = new File(scriptsDir(), currentFileName);
         consoleText.setText("");
+        plotContainer.removeAllViews();
+        plotHint.setVisibility(View.VISIBLE);
         final StringBuilder buffer = new StringBuilder();
-        Interpreter.Output output = new Interpreter.Output() {
-            @Override public void print(String s) {
-                buffer.append(s);
-                mainHandler.post(() -> {
-                    consoleText.append(s);
-                    scrollConsoleToBottom();
-                });
-            }
-            @Override public void clear() {
-                buffer.setLength(0);
-                mainHandler.post(() -> consoleText.setText(""));
-            }
-        };
-        final Interpreter interp = new Interpreter(output);
-        runningInterp = interp;
         updateRunState(true);
         showTab(1);
 
         runThread = new Thread(() -> {
-            String errorLine = null;
-            try {
-                interp.run(src);
-            } catch (OctaveError e) {
-                errorLine = e.userMessage();
-            } catch (Throwable t) {
-                String msg = t.getMessage() != null ? t.getMessage() : t.toString();
-                errorLine = "error: " + msg;
-            }
-            final String err = errorLine;
-            mainHandler.post(() -> {
-                runningInterp = null;
-                updateRunState(false);
-                if (err != null && !err.isEmpty()) {
-                    int start = consoleText.getText().length();
-                    consoleText.append(err + "\n");
-                    android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder(consoleText.getText());
-                    sb.setSpan(new android.text.style.ForegroundColorSpan(getColor(R.color.error)),
-                            start, Math.min(sb.length(), start + err.length()),
-                            android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    consoleText.setText(sb);
-                    statusText.setText("Fehler");
-                } else {
-                    statusText.setText(R.string.ready);
+            NativeOctave.Listener listener = new NativeOctave.Listener() {
+                @Override public void onOutput(String s, boolean error) {
+                    synchronized (buffer) {
+                        buffer.append(s);
+                    }
+                    mainHandler.post(() -> appendConsole(s, error));
                 }
-                PlotSpec ps = interp.plot;
-                plotView.setSpec(ps);
-                boolean hasPlot = ps != null && ps.hasData();
-                plotHint.setVisibility(hasPlot ? View.GONE : View.VISIBLE);
-                scrollConsoleToBottom();
-                if (hasPlot && buffer.length() == 0) {
-                    showTab(2);
+                @Override public void onExit(final int code) {
+                    final boolean hasError = code != 0 && code != -1;
+                    final boolean aborted = code == -1;
+                    mainHandler.post(() -> {
+                        updateRunState(false);
+                        if (aborted) {
+                            statusText.setText("abgebrochen");
+                        } else if (hasError) {
+                            statusText.setText("Fehler");
+                        } else {
+                            statusText.setText(R.string.ready);
+                        }
+                        showPlots();
+                        boolean hasPlot = plotContainer.getChildCount() > 0;
+                        boolean quiet;
+                        synchronized (buffer) { quiet = buffer.length() == 0; }
+                        if (hasPlot && quiet) showTab(2);
+                    });
                 }
-            });
+            };
+            octave.run(script, listener);
         }, "octave-run");
         runThread.start();
     }
 
+    private void appendConsole(String s, boolean error) {
+        if (!error) {
+            consoleText.append(s);
+        } else {
+            int start = consoleText.getText().length();
+            android.text.SpannableStringBuilder sb =
+                    new android.text.SpannableStringBuilder(consoleText.getText());
+            sb.append(s);
+            sb.setSpan(new android.text.style.ForegroundColorSpan(getColor(R.color.error)),
+                    start, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            consoleText.setText(sb);
+        }
+        scrollConsoleToBottom();
+    }
+
+    private void showPlots() {
+        plotContainer.removeAllViews();
+        java.util.List<File> files = octave.plotFiles();
+        if (files.isEmpty()) {
+            plotHint.setVisibility(View.VISIBLE);
+            return;
+        }
+        plotHint.setVisibility(View.GONE);
+        int pad = Math.round(8 * getResources().getDisplayMetrics().density);
+        for (File f : files) {
+            ImageView iv = new ImageView(this);
+            iv.setAdjustViewBounds(true);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            iv.setImageBitmap(BitmapFactory.decodeFile(f.getAbsolutePath()));
+            iv.setPadding(pad, pad, pad, pad);
+            plotContainer.addView(iv);
+        }
+    }
+
     private void stopScript() {
-        Interpreter it = runningInterp;
-        if (it != null) it.cancel();
-        if (runThread != null) runThread.interrupt();
         statusText.setText("abgebrochen");
+        new Thread(() -> octave.stop(), "octave-stop").start();
     }
 
     private void scrollConsoleToBottom() {
@@ -469,8 +493,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        Interpreter it = runningInterp;
-        if (it != null) it.cancel();
+        if (octave != null) octave.stop();
         super.onDestroy();
     }
 }
