@@ -12,6 +12,7 @@ public class OutputFilterTest {
         assertTrue(OutputFilter.suppressLine("RUNPATH: /data/app/x/lib"));
         assertTrue(OutputFilter.suppressLine("Cannot open initial state save file"));
         assertTrue(OutputFilter.suppressLine("/system/xbin/sh: gnuplot: not found"));
+        assertTrue(OutputFilter.suppressLine("         line 0: cannot write temporary file"));
     }
 
     @Test
