@@ -26,7 +26,7 @@ import java.util.zip.ZipInputStream;
  * entpackt im App-Datenverzeichnis.
  */
 final class NativeOctave {
-    static final String RUNTIME_STAMP = "octave-11.3.0-termux6";
+    static final String RUNTIME_STAMP = "octave-11.3.0-termux7";
 
     interface Listener {
         void onOutput(String text, boolean error);
@@ -44,8 +44,7 @@ final class NativeOctave {
     private final File aliasesDir;
     private final File binDir;
     private final Object prepareLock = new Object();
-    private volatile Process process;
-    private volatile boolean cancelled;
+    private final RunControl control = new RunControl();
 
     NativeOctave(Context context) {
         ctx = context.getApplicationContext();
@@ -88,36 +87,37 @@ final class NativeOctave {
             }
 
             // assets/octave-data.zip entpacken
-            int count = 1;
             if (!dataOk) {
-            count = 0;
-            try (ZipInputStream zis = new ZipInputStream(ctx.getAssets().open("octave-data.zip"))) {
-                ZipEntry e;
-                byte[] buf = new byte[65536];
-                while ((e = zis.getNextEntry()) != null) {
-                    File out = new File(home, e.getName());
-                    String canon = out.getCanonicalPath();
-                    if (!canon.startsWith(home.getCanonicalPath() + File.separator)) continue;
-                    if (e.isDirectory()) {
-                        out.mkdirs();
-                        continue;
+                int fileCount = 0;
+                try (ZipInputStream zis = new ZipInputStream(ctx.getAssets().open("octave-data.zip"))) {
+                    ZipEntry e;
+                    byte[] buf = new byte[65536];
+                    while ((e = zis.getNextEntry()) != null) {
+                        File out = new File(home, e.getName());
+                        String canon = out.getCanonicalPath();
+                        if (!canon.startsWith(home.getCanonicalPath() + File.separator)) continue;
+                        if (e.isDirectory()) {
+                            out.mkdirs();
+                            continue;
+                        }
+                        File parent = out.getParentFile();
+                        if (parent != null) parent.mkdirs();
+                        try (FileOutputStream fos = new FileOutputStream(out)) {
+                            int n;
+                            while ((n = zis.read(buf)) > 0) fos.write(buf, 0, n);
+                        }
+                        fileCount++;
                     }
-                    File parent = out.getParentFile();
-                    if (parent != null) parent.mkdirs();
-                    try (FileOutputStream fos = new FileOutputStream(out)) {
-                        int n;
-                        while ((n = zis.read(buf)) > 0) fos.write(buf, 0, n);
-                    }
-                    count++;
                 }
+                if (fileCount == 0) throw new IOException("octave-data.zip fehlt oder ist leer");
             }
-            if (count == 0) throw new IOException("octave-data.zip fehlt oder ist leer");
 
-            // fonts.conf mit absoluten Pfaden
-            if (new File(home, "etc/fonts/fonts.conf.template").isFile()) {
-                writeFromTemplate(new File(home, "etc/fonts/fonts.conf.template"),
-                        new File(home, "etc/fonts/fonts.conf"));
-            }
+            // Konfigurationsdateien immer aus den Vorlagen erzeugen: auch wenn
+            // die Daten schon entpackt sind, kann z.B. fonts.conf fehlen oder
+            // eine Vorlage aktualisiert worden sein.
+            File fontsTemplate = new File(home, "etc/fonts/fonts.conf.template");
+            if (fontsTemplate.isFile()) {
+                writeFromTemplate(fontsTemplate, new File(home, "etc/fonts/fonts.conf"));
             }
 
             // Plugins (.oct) liegen als liboct_*.so im nativeLibraryDir.
@@ -143,11 +143,7 @@ final class NativeOctave {
                     if (stem.isEmpty()) continue;
                     File target = new File(libDir, "liboct_" + stem + ".so");
                     Path link = new File(octPlugins, stem + ".oct").toPath();
-                    try {
-                        Files.deleteIfExists(link);
-                        Files.createSymbolicLink(link, target.toPath());
-                    } catch (IOException ignored) {
-                    }
+                    ensureSymlink(link, target.toPath());
                 }
             }
             File pkgTpl = new File(octPlugins, "PKG_ADD.template");
@@ -185,7 +181,9 @@ final class NativeOctave {
      * SONAME als Symlink in einem eigenen LD_LIBRARY_PATH-Verzeichnis.
      */
     private void createLibraryAliases() throws IOException {
-        if (aliasesDir.exists()) deleteRecursive(aliasesDir);
+        // Nicht komplett loeschen: waehrend eines laufenden/startenden Prozesses
+        // duerfen die Aliase nicht fuer einen Moment fehlen. Nur abweichende
+        // oder fehlende Symlinks werden ersetzt.
         aliasesDir.mkdirs();
         String assetName = "octave-aliases-" + androidAbi() + ".txt";
         try (BufferedReader br = new BufferedReader(new InputStreamReader(
@@ -197,28 +195,27 @@ final class NativeOctave {
                 String oldName = line.substring(0, eq);
                 String newName = line.substring(eq + 1);
                 File target = new File(libDir, newName);
-                File link = new File(aliasesDir, oldName);
                 if (!target.exists()) continue;
-                try {
-                    Path lp = link.toPath();
-                    Files.deleteIfExists(lp);
-                    Files.createSymbolicLink(lp, target.toPath());
-                } catch (IOException ignored) {
-                    // Falls Symlinks nicht erlaubt sind: patchelf-Variante noetig
-                }
+                ensureSymlink(new File(aliasesDir, oldName).toPath(), target.toPath());
             }
+        }
+    }
+
+    private static void ensureSymlink(Path link, Path target) {
+        try {
+            if (Files.isSymbolicLink(link) && Files.readSymbolicLink(link).equals(target)) return;
+            Files.deleteIfExists(link);
+            Files.createSymbolicLink(link, target);
+        } catch (IOException ignored) {
+            // Falls Symlinks nicht erlaubt sind: patchelf-Variante noetig
         }
     }
 
     /** gnuplot muss unter dem Namen "gnuplot" im PATH auffindbar sein. */
     private void createBinAliases() {
         binDir.mkdirs();
-        Path link = new File(binDir, "gnuplot").toPath();
-        try {
-            Files.deleteIfExists(link);
-            Files.createSymbolicLink(link, new File(libDir, "libgnuplotbin.so").toPath());
-        } catch (IOException ignored) {
-        }
+        ensureSymlink(new File(binDir, "gnuplot").toPath(),
+                new File(libDir, "libgnuplotbin.so").toPath());
     }
 
     private String androidTriple() {
@@ -276,9 +273,17 @@ final class NativeOctave {
         }
     }
 
+    /** Muss vor dem Start eines neuen Laufs aufgerufen werden (auf dem UI-Thread). */
+    void resetCancel() {
+        control.reset();
+    }
+
     /** Fuehrt ein Skript in einem eigenen octave-cli-Prozess aus. */
     void run(File script, Listener listener) {
-        cancelled = false;
+        Process p = null;
+        int code = 1;
+        boolean failed = false;
+        String errMsg = null;
         try {
             prepare();
             plotsDir.mkdirs();
@@ -309,53 +314,73 @@ final class NativeOctave {
             pb.environment().put("LANG", "C.UTF-8");
             pb.environment().put("LC_ALL", "C.UTF-8");
 
-            Process p = pb.start();
-            process = p;
-            Thread outReader = streamReader(p.getInputStream(), false, listener);
-            Thread errReader = streamReader(p.getErrorStream(), true, listener);
+            p = pb.start();
+            if (control.attach(p)) {
+                // Abbruch ist waehrend prepare() eingegangen, bevor der Prozess
+                // registriert war: sofort beenden, statt das Skript laufen zu lassen.
+                p.destroyForcibly();
+            }
+            Process proc = p;
+            Thread outReader = streamReader(proc.getInputStream(), false, listener);
+            Thread errReader = streamReader(proc.getErrorStream(), true, listener);
             outReader.start();
             errReader.start();
-            int code = p.waitFor();
+            code = proc.waitFor();
             outReader.join(2000);
             errReader.join(2000);
-            if (cancelled) code = -1;
-            listener.onExit(code);
-        } catch (Exception e) {
+            if (outReader.isAlive() || errReader.isAlive()) {
+                // Kindprozesse koennen die Pipes offen halten: schliessen beendet
+                // die Reader-Threads, statt sie (und ihre FDs) zu leaken.
+                try { proc.getInputStream().close(); } catch (IOException ignored) { }
+                try { proc.getErrorStream().close(); } catch (IOException ignored) { }
+                outReader.join(500);
+                errReader.join(500);
+            }
+            if (control.isCancelled()) code = -1;
+        } catch (Throwable e) {
+            failed = true;
             String msg = e.getMessage() != null ? e.getMessage() : e.toString();
-            listener.onOutput("error: " + msg, true);
-            listener.onExit(1);
+            errMsg = msg;
+            if (p != null) {
+                try { p.destroyForcibly(); } catch (Throwable ignored) { }
+            }
         } finally {
-            process = null;
+            if (p != null) control.detach(p);
+        }
+        if (failed) {
+            listener.onOutput("error: " + errMsg, true);
+            listener.onExit(1);
+        } else {
+            listener.onExit(code);
         }
     }
 
     private Thread streamReader(InputStream in, boolean error, Listener listener) {
-        return new Thread(() -> {
+        Thread t = new Thread(() -> {
             try (BufferedReader br = new BufferedReader(
                     new InputStreamReader(in, StandardCharsets.UTF_8), 8192)) {
                 String line;
                 while ((line = br.readLine()) != null) {
-                    // Harmlose Linker-/Gnuplot-Meldungen nicht in die Konsole spuelen
-                    if (line.startsWith("WARNING: linker:") || line.startsWith("RUNPATH:")) continue;
-                    if (line.contains("Cannot open initial state save file")) continue;
-                    if (line.contains("cannot write temporary file")) continue;
-                    if (line.contains("limits images to 8 bits per pixel")) continue;
-                    if (line.startsWith("/system/xbin/") || line.startsWith("/product/bin/")) continue;
+                    // Harmlose Linker-/Gnuplot-Meldungen nicht in die Konsole spuelen;
+                    // stdout bleibt ungefiltert, damit Skriptausgaben nie verschwinden.
+                    if (error && OutputFilter.suppressLine(line)) continue;
                     listener.onOutput(line + "\n", error);
                 }
             } catch (IOException ignored) {
             }
         }, error ? "octave-err" : "octave-out");
+        t.setDaemon(true);
+        return t;
     }
 
     void stop() {
-        cancelled = true;
-        Process p = process;
+        Process p = control.cancel();
         if (p != null) {
             p.destroy();
             try {
                 Thread.sleep(300);
             } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
             }
             if (p.isAlive()) p.destroyForcibly();
         }

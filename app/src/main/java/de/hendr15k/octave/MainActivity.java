@@ -9,7 +9,10 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.WindowInsets;
@@ -58,7 +61,6 @@ public class MainActivity extends Activity {
         // Keine Bildschirm-Sperre waehrend langer Laeufe noetig; hier Standard
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         setContentView(R.layout.activity_main);
-
         // Android 15 erzwingt Edge-to-Edge: Header/Konsole vor Status- und Navigationsleiste schuetzen
         View root = findViewById(R.id.root);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -99,6 +101,9 @@ public class MainActivity extends Activity {
         editor.setHorizontallyScrolling(false);
         editor.setMinLines(1);
         editor.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        // Editierbarer Puffer: Fehlerzeilen werden per Span angehaengt statt
+        // bei jeder Zeile den gesamten Konsolentext neu zu kopieren.
+        clearConsole();
 
         File scriptsDir = ensureScriptsDir();
         seedExamples(scriptsDir);
@@ -123,7 +128,7 @@ public class MainActivity extends Activity {
         tabEditor.setOnClickListener(v -> showTab(0));
         tabConsole.setOnClickListener(v -> showTab(1));
         tabPlot.setOnClickListener(v -> showTab(2));
-        findViewById(R.id.btnClearConsole).setOnClickListener(v -> consoleText.setText(""));
+        findViewById(R.id.btnClearConsole).setOnClickListener(v -> clearConsole());
 
         showTab(0);
         updateRunState(false);
@@ -136,7 +141,11 @@ public class MainActivity extends Activity {
                 });
             } catch (Throwable t) {
                 String msg = t.getMessage() != null ? t.getMessage() : t.toString();
-                mainHandler.post(() -> statusText.setText("Fehler: " + msg));
+                mainHandler.post(() -> {
+                    statusText.setText("Fehler: " + msg);
+                    // Statuszeile liegt im Konsole-Tab und ist auf dem Editor-Tab unsichtbar
+                    Toast.makeText(this, "Octave-Fehler: " + msg, Toast.LENGTH_LONG).show();
+                });
             }
         }, "octave-prepare").start();
     }
@@ -231,15 +240,17 @@ public class MainActivity extends Activity {
     private void seedExamples(File dir) {
         SharedPreferences prefs = getSharedPreferences("octave", Context.MODE_PRIVATE);
         if (prefs.getBoolean("seeded_v1", false)) return;
+        boolean ok = true;
         try {
             for (String[] ex : Examples.ITEMS) {
                 File f = new File(dir, ex[0]);
                 if (!f.exists()) writeFile(f, ex[1]);
             }
         } catch (IOException e) {
-            // ignorieren
+            // Nicht als erledigt markieren, damit beim naechsten Start erneut versucht wird
+            ok = false;
         }
-        prefs.edit().putBoolean("seeded_v1", true).apply();
+        if (ok) prefs.edit().putBoolean("seeded_v1", true).apply();
     }
 
     private void writeFile(File f, String content) throws IOException {
@@ -287,7 +298,7 @@ public class MainActivity extends Activity {
             case 2: showSaveAsDialog(); return true;
             case 3: newScript(); return true;
             case 4: showExamplesDialog(); return true;
-            case 5: consoleText.setText(""); return true;
+            case 5: clearConsole(); return true;
             case 6: showAboutDialog(); return true;
             default: return false;
         }
@@ -295,10 +306,13 @@ public class MainActivity extends Activity {
 
     private void newScript() {
         saveCurrent();
-        currentFileName = "skript.m";
+        // Freien Namen waehlen: ein bereits vorhandenes skript.m darf nicht
+        // still ueberschrieben werden.
+        currentFileName = ScriptFiles.uniqueName(scriptsDir(), "skript");
         editor.setText(Examples.WELCOME);
         editor.setSelection(0);
         updateSubtitle();
+        saveCurrent();
         showTab(0);
     }
 
@@ -328,13 +342,21 @@ public class MainActivity extends Activity {
         android.widget.ListView lv = d.getListView();
         lv.setOnItemLongClickListener((parent, view, position, id) -> {
             String name = names[position];
+            if (name.equals(currentFileName)) {
+                // Sonst wuerde saveCurrent() die Datei beim naechsten
+                // Wechsel/onPause still wieder anlegen.
+                Toast.makeText(this, "Geöffnetes Skript kann nicht gelöscht werden",
+                        Toast.LENGTH_SHORT).show();
+                return true;
+            }
             new AlertDialog.Builder(this)
                     .setTitle("Datei löschen?")
                     .setMessage(name + " wird gelöscht.")
                     .setPositiveButton("Löschen", (dd, w) -> {
                         File f = new File(scriptsDir(), name);
-                        if (f.exists()) f.delete();
-                        Toast.makeText(this, "Gelöscht: " + name, Toast.LENGTH_SHORT).show();
+                        boolean deleted = f.exists() && f.delete();
+                        Toast.makeText(this, deleted ? "Gelöscht: " + name
+                                : "Löschen fehlgeschlagen: " + name, Toast.LENGTH_SHORT).show();
                         d.dismiss();
                     })
                     .setNegativeButton("Abbrechen", null)
@@ -366,17 +388,43 @@ public class MainActivity extends Activity {
                 .setTitle("Speichern unter")
                 .setView(input)
                 .setPositiveButton("Speichern", (d, w) -> {
-                    String name = input.getText().toString().trim();
-                    if (name.isEmpty()) name = "skript.m";
-                    if (!name.endsWith(".m")) name = name + ".m";
-                    name = name.replaceAll("[^A-Za-z0-9_\\-.]", "_");
-                    currentFileName = name;
-                    updateSubtitle();
-                    saveCurrent();
-                    Toast.makeText(this, "Gespeichert: " + name, Toast.LENGTH_SHORT).show();
+                    String name = ScriptFiles.normalizeName(input.getText().toString());
+                    File target = new File(scriptsDir(), name);
+                    if (!name.equals(currentFileName) && target.exists()) {
+                        new AlertDialog.Builder(this)
+                                .setTitle("Datei überschreiben?")
+                                .setMessage(name + " existiert bereits.")
+                                .setPositiveButton("Überschreiben", (dd, ww) -> saveAs(name))
+                                .setNegativeButton("Abbrechen", null)
+                                .show();
+                    } else {
+                        saveAs(name);
+                    }
                 })
                 .setNegativeButton("Abbrechen", null)
                 .show();
+    }
+
+    private void saveAs(String name) {
+        currentFileName = name;
+        updateSubtitle();
+        saveCurrent();
+        Toast.makeText(this, "Gespeichert: " + name, Toast.LENGTH_SHORT).show();
+    }
+
+    private void openExample(int which) {
+        String name = Examples.ITEMS[which][0];
+        File f = new File(scriptsDir(), name);
+        if (!f.exists()) {
+            // Geloeschte Beispiele lassen sich aus den mitgelieferten Quellen wiederherstellen
+            try {
+                writeFile(f, Examples.ITEMS[which][1]);
+            } catch (IOException e) {
+                Toast.makeText(this, "Beispiel konnte nicht angelegt werden", Toast.LENGTH_SHORT).show();
+                return;
+            }
+        }
+        openScript(name);
     }
 
     private void showExamplesDialog() {
@@ -385,7 +433,7 @@ public class MainActivity extends Activity {
         for (int i = 0; i < Examples.ITEMS.length; i++) titles[i] = Examples.ITEMS[i][0];
         new AlertDialog.Builder(this)
                 .setTitle("Beispiele")
-                .setItems(titles, (dialog, which) -> openScript(Examples.ITEMS[which][0]))
+                .setItems(titles, (dialog, which) -> openExample(which))
                 .setNegativeButton("Abbrechen", null)
                 .show();
     }
@@ -402,12 +450,15 @@ public class MainActivity extends Activity {
         if (running) return;
         saveCurrent();
         final File script = new File(scriptsDir(), currentFileName);
-        consoleText.setText("");
+        clearConsole();
         plotContainer.removeAllViews();
         plotHint.setVisibility(View.VISIBLE);
         final StringBuilder buffer = new StringBuilder();
         updateRunState(true);
         showTab(1);
+        // Synchron vor dem Thread: ein sofortiger Stopp darf nicht vom
+        // run()-Start ueberschrieben werden.
+        octave.resetCancel();
 
         runThread = new Thread(() -> {
             NativeOctave.Listener listener = new NativeOctave.Listener() {
@@ -442,17 +493,23 @@ public class MainActivity extends Activity {
         runThread.start();
     }
 
+    private void clearConsole() {
+        consoleText.setText("", TextView.BufferType.EDITABLE);
+    }
+
     private void appendConsole(String s, boolean error) {
-        if (!error) {
+        Editable ed = consoleText.getEditableText();
+        if (ed == null) {
+            // Fallback, falls der Puffer nicht editierbar ist
             consoleText.append(s);
-        } else {
-            int start = consoleText.getText().length();
-            android.text.SpannableStringBuilder sb =
-                    new android.text.SpannableStringBuilder(consoleText.getText());
-            sb.append(s);
-            sb.setSpan(new android.text.style.ForegroundColorSpan(getColor(R.color.error)),
-                    start, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            consoleText.setText(sb);
+            scrollConsoleToBottom();
+            return;
+        }
+        int start = ed.length();
+        ed.append(s);
+        if (error) {
+            ed.setSpan(new ForegroundColorSpan(getColor(R.color.error)),
+                    start, ed.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         scrollConsoleToBottom();
     }
