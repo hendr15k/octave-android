@@ -294,10 +294,15 @@ final class NativeOctave {
             String outPath = plotsDir.getAbsolutePath().replace("'", "''");
             String eval = "__app_main__('" + scriptPath + "', '" + outPath + "')";
 
+            // Skriptverzeichnis in den Suchpfad legen: sonst findet Octave
+            // lokale Hilfsfunktionen (dz.m, GP-Helfer) in files/scripts nicht,
+            // weil Arbeitsverzeichnis und HOME octave-home sind.
+            String octPath = RunSpec.pathArgument(supportDir, script, ':');
+
             ProcessBuilder pb = new ProcessBuilder(
                     new File(libDir, "liboctavecli.so").getAbsolutePath(),
                     "--no-gui", "--no-window-system", "--no-init-file", "--quiet",
-                    "--path", supportDir.getAbsolutePath(),
+                    "--path", octPath,
                     "--eval", eval);
             pb.directory(homeDir);
             pb.redirectErrorStream(false);
